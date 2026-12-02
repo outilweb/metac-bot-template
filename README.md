@@ -100,6 +100,12 @@ The schedules are set in `.github/workflows/`:
 
 **When the tournament workflow runs.** FutureEval opens its questions at 3-hour slots (00:00, 03:00, ... 21:00 UTC), and each can only be forecast for 3 hours. So the workflow runs once per slot, 10 minutes after it opens: 8 runs a day. Long-horizon questions use the requests left over. GitHub may delay or skip scheduled runs when it is busy; a skipped run can mean a missed FutureEval question.
 
+**Running on a Mac instead.** On 2026-11-30 GitHub disabled Actions on this repository, after an earlier version of the workflow started its own next run every 20 minutes (removed since). While Actions is disabled, the bot runs on the owner's Mac:
+- `run_local.sh` runs the bot once: it pulls the latest code, then runs `main.py`;
+- a launchd agent starts it 8 times a day, 10 minutes after each FutureEval slot (local time 01:10, 04:10, ... 22:10 in Paris, winter time);
+- it runs at the lowest priority (`Nice` 20, background process), skips the run when less than 15% of memory is free, and logs the CPU time and peak memory of each run;
+- if the Mac is asleep at a scheduled time, launchd runs it once on wake. FutureEval questions that open and close while the Mac sleeps are missed.
+
 **MiniBench** is off by default (`INCLUDE_MINIBENCH = False` in `main.py`). It will be switched on once the bot is considered ready.
 
 Each run only forecasts questions the bot has **not** forecast yet. Forecasts are never rerun or edited by hand.
@@ -148,6 +154,7 @@ cp .env.template .env   # then put your METACULUS_TOKEN and OPENROUTER_API_KEY i
 | `news_research.py` | Free Google News headline research |
 | `fast_parse.py` | Reads the model's final answer without an extra LLM call |
 | `budget.py` | Daily OpenRouter free-tier budget guard |
+| `run_local.sh` | Runs the bot once on a Mac (started by launchd), at low priority |
 | `tournaments.py` | Finds every ongoing prize tournament open to bots, at each run |
 | `dry_run.py` | Test script that never publishes |
 | `bot_helpers.py` | Environment checks and console banners (from the template) |
