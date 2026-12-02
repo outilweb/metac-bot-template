@@ -2,8 +2,8 @@
 Daily budget guard for the OpenRouter free tier.
 
 A free-tier OpenRouter key gets a fixed number of free-model requests per
-day (50 at the time of writing). The tournament workflow runs about every 25
-minutes, so without a guard the bot could start a question, run out of
+day (50 at the time of writing). The tournament workflow runs 8 times a
+day, so without a guard the bot could start a question, run out of
 requests half-way and post nothing useful.
 
 Before each run, main.py asks OpenRouter how many free requests are left

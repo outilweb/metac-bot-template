@@ -93,12 +93,12 @@ The schedules are set in `.github/workflows/`:
 
 | Workflow | What it does | Schedule |
 |---|---|---|
-| `run_bot_on_tournament.yaml` | Forecasts new questions of **every ongoing Metaculus tournament with a prize pool where bots can win prizes**, found automatically at each run (`tournaments.py`: API fields `prize_pool` and `bot_leaderboard_status` = `bots_only` or `include`). On 2026-11-27: Fall 2026 FutureEval, Market Pulse 26Q4, Animal Futures. New seasons and quarters are picked up without code changes | about every 25 minutes: each run starts the next one after a 20-minute pause (see below) |
+| `run_bot_on_tournament.yaml` | Forecasts new questions of **every ongoing Metaculus tournament with a prize pool where bots can win prizes**, found automatically at each run (`tournaments.py`: API fields `prize_pool` and `bot_leaderboard_status` = `bots_only` or `include`). On 2026-11-27: Fall 2026 FutureEval, Market Pulse 26Q4, Animal Futures. New seasons and quarters are picked up without code changes | 8 times a day, at 00:10, 03:10, ... 21:10 UTC (see below) |
 | `test_bot.yaml` | Forecasts the [bot-testing-area](https://www.metaculus.com/tournament/bot-testing-area/) | manual only |
 | `run_bot_on_metaculus_cup.yaml` | Metaculus Cup (practice, no bot prize) | manual only (schedule disabled to save the daily budget) |
 | `review_bot.yaml` | Scores resolved forecasts, read-only | manual, or weekly if enabled |
 
-**How the tournament workflow keeps running.** GitHub's cron trigger never fired on this repository, and it is known to be unreliable. So each run ends with a `next_run` job that waits 20 minutes in the `pause-before-next-run` environment, then starts the next run. The environment has a wait timer, so no runner is used while waiting. The cron stays as a backup. The concurrency group allows only one waiting run, so there is never more than one chain. To stop the bot, cancel the waiting run or disable the workflow.
+**When the tournament workflow runs.** FutureEval opens its questions at 3-hour slots (00:00, 03:00, ... 21:00 UTC), and each can only be forecast for 3 hours. So the workflow runs once per slot, 10 minutes after it opens: 8 runs a day. Long-horizon questions use the requests left over. GitHub may delay or skip scheduled runs when it is busy; a skipped run can mean a missed FutureEval question.
 
 **MiniBench** is off by default (`INCLUDE_MINIBENCH = False` in `main.py`). It will be switched on once the bot is considered ready.
 

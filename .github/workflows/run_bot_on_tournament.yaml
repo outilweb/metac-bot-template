@@ -1,27 +1,20 @@
 name: Forecast on new AI tournament questions
 
-# How this workflow keeps running on its own:
-#   1. forecast_job forecasts the new questions (already-forecasted questions
-#      are skipped, budget.py caps the number of questions per day).
-#   2. next_run waits 20 minutes in the "pause-before-next-run" environment
-#      (a wait timer: no runner is used while waiting), then starts the next
-#      run of this workflow. Each run starts exactly one next run.
-# GitHub's cron trigger is unreliable (it never fired on this repository), so
-# the chain above is the main trigger. The cron stays as a backup: if it fires
-# while a run is going, the concurrency group lets only one run wait, so there
-# is never more than one chain.
-# To stop the bot: cancel the run that is waiting, or disable this workflow.
+# Runs 8 times a day, 10 minutes after each FutureEval 3-hour slot opens
+# (00:10, 03:10, ... 21:10 UTC): FutureEval questions can only be forecast
+# for 3 hours. Already-forecasted questions are skipped, and budget.py caps
+# the number of questions per day. Long-horizon questions use the requests
+# left over. It can also be started by hand from the Actions tab.
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: "3,23,43 * * * *"
+    - cron: "10 */3 * * *"
 
 permissions:
   contents: read
-  actions: write # lets next_run start the next run of this workflow
 
-# One run at a time. A newly queued run replaces any run already waiting.
+# One run at a time.
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
@@ -58,27 +51,3 @@ jobs:
           ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
           ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
 
-  next_run:
-    needs: forecast_job
-    # Runs even if forecasting failed (so one bad run does not stop the bot),
-    # but not when a run is cancelled by hand.
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment:
-      name: pause-before-next-run # has a 20-minute wait timer
-      deployment: false # do not record a GitHub deployment for each pause
-    steps:
-      - name: Start the next run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for attempt in 1 2 3; do
-            if gh workflow run run_bot_on_tournament.yaml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"; then
-              echo "Next run started."
-              exit 0
-            fi
-            sleep 30
-          done
-          echo "Could not start the next run." >&2
-          exit 1
