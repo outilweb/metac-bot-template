@@ -11,10 +11,12 @@ using only data available at that time, and compares it with what happened:
     long-run volatility (higher is better).
 
 Usage:  uv run python backtest_market_model.py
+        (with FRED_API_KEY in the environment, the FRED series are checked too)
 """
 from __future__ import annotations
 
 import math
+import os
 from datetime import date, timedelta
 
 import numpy as np
@@ -147,6 +149,22 @@ def main():
         return float(np.max(vix.high[idx])) if idx else None
 
     evaluate("VIX two-week max", make_vix, vix_outcome, full, origins)
+
+    # High-yield spread (FRED BAMLH0A0HYM2) at the end of a two-week period,
+    # as in Market Pulse. Needs FRED_API_KEY; FRED only shares 3 years of it.
+    if os.getenv("FRED_API_KEY"):
+        hy = mm.fred("BAMLH0A0HYM2")
+        full = {"fred:BAMLH0A0HYM2": hy}
+        hy_origins = [o for o in origins if o >= hy.dates[0] + timedelta(days=365)]
+
+        def make_hy(origin):
+            return mm.MarketSpec("level", ("FRED:BAMLH0A0HYM2",), end=origin + timedelta(days=21), log_scale=True)
+
+        def hy_outcome(spec):
+            idx = [i for i, d in enumerate(hy.dates) if d <= spec.end]
+            return float(hy.close[idx[-1]])
+
+        evaluate("High-yield spread level in 3 weeks", make_hy, hy_outcome, full, hy_origins)
 
     # Stock closing price on a date 1 or 4 weeks later (FutureEval style).
     for sym in ("MRNA", "TSLA", "JPM", "KO", "XOM"):

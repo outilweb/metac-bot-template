@@ -51,7 +51,9 @@ YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 CBOE_VIX_CSV = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv"
 FRED_API = "https://api.stlouisfed.org/fred/series/observations"
 # FRED series modelled with relative (log) changes: credit spreads move in
-# proportion to their level. Yields use absolute changes.
+# proportion to their level (backtest on the high-yield spread BAMLH0A0HYM2:
+# log score -0.03 with log changes vs -0.08 with absolute changes). Yields use
+# absolute changes.
 FRED_LOG_SCALE_PREFIXES = ("BAML",)
 
 HISTORY_YEARS = 8  # windows used for the return and level models
@@ -90,8 +92,10 @@ INDEX_FUTURES_ROLL_NOISE = {"ES=F": 0.9, "NQ=F": 1.1, "YM=F": 0.9, "RTY=F": 1.0}
 INDEX_FUTURES_ROLL_CORRELATION = 0.9
 
 # Proxy mismatch: Yahoo ^TNX vs the FRED DGS10 value used for resolution
-# (both are 10-year yields, measured slightly differently).
-TNX_PROXY_NOISE = 0.03  # percentage points
+# (both are 10-year yields, measured slightly differently). Measured on 500
+# days to 2026-12: mean gap 0.003 pp, std 0.010 pp; doubled for safety
+# (Yahoo's last bar can be an intraday value).
+TNX_PROXY_NOISE = 0.02  # percentage points
 
 MONTHS = {m: i for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], start=1)}
@@ -343,11 +347,13 @@ def parse_spec(post: dict, question: dict) -> MarketSpec | None:
         end = period[1] if period else _parse_date_in_title(question.get("title") or post.get("title") or "")
         if not end:
             return None
+        if series_id == "DGS10":
+            # Yahoo ^TNX follows DGS10 within 0.01 pp and is a day or two more
+            # recent than FRED, so it is used even when a FRED key is set.
+            return MarketSpec("level", ("^TNX",), end=end, notes=["DGS10 proxied by Yahoo ^TNX"])
         if os.getenv("FRED_API_KEY"):
             return MarketSpec("level", (f"FRED:{series_id}",), end=end,
                               log_scale=series_id.startswith(FRED_LOG_SCALE_PREFIXES))
-        if series_id == "DGS10":
-            return MarketSpec("level", ("^TNX",), end=end, notes=["DGS10 proxied by Yahoo ^TNX"])
         return None  # no free data source without a FRED key: the LLM handles it
 
     if len(links) >= 2 and "return" in low:
@@ -515,9 +521,10 @@ def level_model(spec: MarketSpec, today: date) -> ModelResult:
     if sym == "^TNX":
         out = out + np.random.default_rng(1).normal(0, TNX_PROXY_NOISE, size=len(out))
     unit = "log change" if spec.log_scale else "change"
+    years = (dates[-1] - dates[0]).days / 365.25
     summary = (
         f"{sym} last value {v0:.4g} on {last_date}; {h} trading days to {spec.end}. "
-        f"Daily {unit} std: recent {recent_std:.4g}, {HISTORY_YEARS}-year {long_std:.4g}. "
+        f"Daily {unit} std: recent {recent_std:.4g}, {years:.0f}-year {long_std:.4g}. "
         f"{len(out)} historical {h}-day windows, demeaned and rescaled by {scale:.2f}"
         + (f", plus {TNX_PROXY_NOISE} pp noise for ^TNX vs FRED DGS10" if sym == "^TNX" else "")
         + "."
