@@ -24,10 +24,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import urllib.parse
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 
@@ -237,6 +238,65 @@ async def gather_sources(question: MetaculusQuestion) -> str:
         f"Pages named in the question, downloaded today ({today}). Most relevant lines only "
         "(raw page text, may be partial or out of date; check dates):\n\n" + "\n\n".join(blocks)
     )
+
+
+# ---------------------------------------------------------------- AskNews
+# AskNews is free for registered Metaculus bot makers (1,000 calls a month).
+# When its key is in the environment it replaces the Google News headlines:
+# full article summaries, and no LLM call to write search queries. A search
+# of the last 48 hours costs 1 call; a search of the archive costs 5, so the
+# archive is only searched for questions closing within ASKNEWS_ARCHIVE_WINDOW
+# (FutureEval's 3-hour questions).
+ASKNEWS_ARCHIVE_WINDOW = timedelta(hours=24)
+
+
+def asknews_available() -> bool:
+    return bool(
+        os.getenv("ASKNEWS_API_KEY")
+        or (os.getenv("ASKNEWS_CLIENT_ID") and os.getenv("ASKNEWS_SECRET"))
+    )
+
+
+def _format_asknews(articles) -> list[str]:
+    lines = []
+    for a in sorted(articles, key=lambda x: x.pub_date, reverse=True):
+        lines.append(
+            f"- [{a.pub_date:%Y-%m-%d}] {a.eng_title} ({a.source_id})\n  {a.summary}"
+        )
+    return lines
+
+
+async def asknews_research(question: MetaculusQuestion) -> str:
+    """AskNews articles plus the question's source pages. Raises on failure."""
+    from asknews_sdk import AsyncAskNewsSDK
+
+    query = question.question_text
+    close = question.close_time
+    if close is not None and close.tzinfo is None:
+        close = close.replace(tzinfo=timezone.utc)
+    archive = close is not None and close - datetime.now(timezone.utc) <= ASKNEWS_ARCHIVE_WINDOW
+    auth = (
+        {"client_id": os.getenv("ASKNEWS_CLIENT_ID"), "client_secret": os.getenv("ASKNEWS_SECRET")}
+        if os.getenv("ASKNEWS_CLIENT_ID") and os.getenv("ASKNEWS_SECRET")
+        else {"api_key": os.getenv("ASKNEWS_API_KEY")}
+    )
+    async with AsyncAskNewsSDK(**auth, scopes={"news"}) as ask:
+        latest = await ask.news.search_news(
+            query=query, n_articles=8, return_type="both", strategy="latest news"
+        )
+        older = None
+        if archive:
+            await asyncio.sleep(10)  # free tier: 1 call per 10 seconds
+            older = await ask.news.search_news(
+                query=query, n_articles=10, return_type="both", strategy="news knowledge"
+            )
+    parts = ["News articles found by AskNews (newest first):"]
+    parts += _format_asknews(latest.as_dicts) or ["- none in the last 48 hours"]
+    if older is not None:
+        parts += ["", "Older related articles (AskNews archive):"]
+        parts += _format_asknews(older.as_dicts) or ["- none"]
+    sources = await gather_sources(question)
+    return "\n".join(parts) + (f"\n\n{sources}" if sources else "")
 
 
 async def gather_news(question: MetaculusQuestion, llm: GeneralLlm) -> str:

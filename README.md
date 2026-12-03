@@ -169,7 +169,9 @@ cp .env.template .env   # then put your METACULUS_TOKEN and OPENROUTER_API_KEY i
 
 `.env` is listed in `.gitignore`, so keys are never committed. In GitHub Actions, the keys are stored as repository secrets: `METACULUS_TOKEN` and `OPENROUTER_API_KEY`.
 
-Optional: a free `FRED_API_KEY` ([FRED API key](https://fred.stlouisfed.org/docs/api/api_key.html)) lets the market model read FRED series directly (for example the high-yield spread BAMLH0A0HYM2, and DGS10 instead of the Yahoo ^TNX proxy). Without it, those questions go to the LLM, except DGS10.
+Optional free keys, used automatically when present in `.env` (or as repository secrets):
+- `ASKNEWS_API_KEY` (or `ASKNEWS_CLIENT_ID` + `ASKNEWS_SECRET`): AskNews is free for registered Metaculus bot makers. When set, AskNews article summaries replace the Google News headlines, and the LLM call that writes search queries is no longer needed. If AskNews fails, the bot falls back to Google News.
+- a free `FRED_API_KEY` ([FRED API key](https://fred.stlouisfed.org/docs/api/api_key.html)) lets the market model read FRED series directly (for example the high-yield spread BAMLH0A0HYM2, and DGS10 instead of the Yahoo ^TNX proxy). Without it, those questions go to the LLM, except DGS10.
 
 ---
 
@@ -182,7 +184,7 @@ Optional: a free `FRED_API_KEY` ([FRED API key](https://fred.stlouisfed.org/docs
 | `backtest_market_model.py` | Calibration check of the market model on past data |
 | `bot_config.py` | Settings shared by `quick_run.py` and `main.py` (MiniBench on/off) |
 | `main.py` | The LLM bot: prompts, pipeline, free-model configuration, run modes |
-| `news_research.py` | Free research: Google News headlines, and excerpts of the pages the question resolves on |
+| `news_research.py` | Free research: Google News headlines (or AskNews if its free key is set), and excerpts of the pages the question resolves on |
 | `fast_parse.py` | Reads the model's final answer without an extra LLM call |
 | `budget.py` | Daily OpenRouter free-tier budget guard |
 | `run_local.sh` | Runs the bot once on a Mac (started by launchd), at low priority |

@@ -145,6 +145,7 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="publish nothing")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per request is too much
     load_env()
     token = os.getenv("METACULUS_TOKEN")
     if not token:

@@ -9,7 +9,7 @@ import dotenv
 import bot_config
 import budget
 import fast_parse
-from news_research import gather_news
+from news_research import asknews_available, asknews_research, gather_news
 from tournaments import discover_bot_prize_tournaments
 
 # Runtime helpers (env validation, banners, dependency-warning suppression).
@@ -191,9 +191,17 @@ class FallTemplateBot2026(ForecastBot):
             prompt = self._get_research_prompt(question, researcher)
 
             if researcher == "free-news/google-rss":
-                # Free Google News headlines (see news_research.py). Uses the
-                # "default" LLM once to write search queries.
-                research = await gather_news(question, self.get_llm("default", "llm"))
+                # Free research (see news_research.py): AskNews if its free key
+                # is set, otherwise Google News headlines (the "default" LLM
+                # writes the search queries); plus the question's source pages.
+                research = ""
+                if asknews_available():
+                    try:
+                        research = await asknews_research(question)
+                    except Exception as e:  # fall back to the Google News path
+                        logger.warning(f"AskNews failed, using Google News: {e}")
+                if not research:
+                    research = await gather_news(question, self.get_llm("default", "llm"))
             elif isinstance(researcher, GeneralLlm):
                 research = await researcher.invoke(prompt)
             elif (
