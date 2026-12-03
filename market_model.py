@@ -632,6 +632,9 @@ def raw_cdf(result: ModelResult, xs: np.ndarray) -> np.ndarray:
     return (0.5 * (1 + _erf(z))) @ w
 
 
+MIN_STEP_MARGIN = 1.02
+
+
 def standardize_cdf(cdf: np.ndarray, open_lower: bool, open_upper: bool) -> list[float]:
     """
     Make a CDF acceptable to Metaculus. Same rules as forecasting-tools'
@@ -645,14 +648,17 @@ def standardize_cdf(cdf: np.ndarray, open_lower: bool, open_upper: bool) -> list
     inbound = scale_upper_to - scale_lower_to
     loc = np.linspace(0, 1, len(cdf))
     rescaled = (cdf - scale_lower_to) / inbound
+    # The uniform part sets the minimum step Metaculus requires (0.01 spread
+    # over the bins); 2% extra so rounding never puts a step just below it.
+    u = 0.01 * MIN_STEP_MARGIN
     if open_lower and open_upper:
-        cdf = 0.988 * rescaled + 0.01 * loc + 0.001
+        cdf = (0.998 - u) * rescaled + u * loc + 0.001
     elif open_lower:
-        cdf = 0.989 * rescaled + 0.01 * loc + 0.001
+        cdf = (0.999 - u) * rescaled + u * loc + 0.001
     elif open_upper:
-        cdf = 0.989 * rescaled + 0.01 * loc
+        cdf = (0.999 - u) * rescaled + u * loc
     else:
-        cdf = 0.99 * rescaled + 0.01 * loc
+        cdf = (1.0 - u) * rescaled + u * loc
 
     pmf = np.diff(cdf, prepend=0, append=1)
     cap = 0.2 * (200 / (len(cdf) - 1)) * 0.95
@@ -680,7 +686,8 @@ def standardize_cdf(cdf: np.ndarray, open_lower: bool, open_upper: bool) -> list
     pmf = cap_pmf(scale)
     pmf[1:-1] *= (cdf[-1] - cdf[0]) / pmf[1:-1].sum()
     out = np.round(np.cumsum(pmf)[:-1], 10)
-    if not (np.all(np.diff(out) > 0) and 0 <= out[0] and out[-1] <= 1):
+    min_step = 0.01 / (len(out) - 1)
+    if not (np.all(np.diff(out) >= min_step) and 0 <= out[0] and out[-1] <= 1):
         raise ValueError("Standardized CDF is not valid")
     return out.tolist()
 
