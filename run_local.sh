@@ -36,8 +36,24 @@ if [ "$(md5 -q uv.lock 2>/dev/null)" != "$lock_before" ] && [ -x "$UV" ]; then
   "$UV" sync --locked -q >> "$LOG" 2>&1 || log "uv sync failed."
 fi
 
-/usr/bin/time -l -o .run_stats .venv/bin/python main.py >> "$LOG" 2>&1
+# Runs a Python script with CPU time and peak memory measured; prints them.
+timed() {
+  /usr/bin/time -l -o .run_stats .venv/bin/python "$@" >> "$LOG" 2>&1
+  local code=$?
+  awk '/ real /{r=$1; u=$3; s=$5} /maximum resident set size/{m=int($1/1048576)} END{printf "%ss elapsed, %.1fs CPU, %d MB peak memory", r, u+s, m}' .run_stats 2>/dev/null
+  return $code
+}
+
+# Step 1 (about 1 s of CPU): market questions with the statistical model, and
+# a check of whether the LLM bot has anything to do (see quick_run.py).
+stats=$(timed quick_run.py)
 code=$?
-# One line per run with the CPU time and peak memory used, to check the cost.
-stats=$(awk '/ real /{r=$1; u=$3; s=$5} /maximum resident set size/{m=int($1/1048576)} END{printf "%ss elapsed, %.1fs CPU, %d MB peak memory", r, u+s, m}' .run_stats 2>/dev/null)
+log "Quick step end (exit code $code; $stats)."
+if [ "$code" -eq 0 ]; then
+  exit 0  # nothing for the LLM bot: main.py (13 s of CPU just to start) is skipped
+fi
+
+# Step 2: the LLM bot, for new questions that fit today's free budget.
+stats=$(timed main.py)
+code=$?
 log "Run end (exit code $code; $stats)."

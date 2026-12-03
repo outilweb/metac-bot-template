@@ -10,6 +10,11 @@ How it works, for each question:
 Only one LLM call is spent per question, which matters on the OpenRouter
 free tier (50 free-model requests per day).
 
+The pages named in the question's resolution criteria (for example the data
+table the question resolves on) are also downloaded, and their most relevant
+lines are added to the research, with no LLM call: many questions are about
+a number that the source already shows today.
+
 If anything fails (network error, feed blocked, bad LLM output), the
 function falls back gracefully and never crashes the bot: worst case it
 returns an explanation that no news could be found.
@@ -24,6 +29,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 
 import httpx
 from forecasting_tools import GeneralLlm, MetaculusQuestion
@@ -34,6 +40,11 @@ GOOGLE_NEWS_RSS = "https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=
 MAX_QUERIES = 3
 MAX_HEADLINES = 25
 USER_AGENT = "Mozilla/5.0 (compatible; metaculus-forecasting-bot)"
+MAX_SOURCE_PAGES = 3
+MAX_SOURCE_CHARS = 2500  # per page
+MAX_SOURCE_BYTES = 3_000_000
+URL_RE = re.compile(r"https?://[^\s\)\]>\"'<]+")
+SKIP_URL_RE = re.compile(r"metaculus\.com|\.(png|jpe?g|gif|svg|pdf|zip|xlsx?|docx?|mp4)(\?|$)", re.I)
 
 
 def _query_prompt(question: MetaculusQuestion) -> str:
@@ -97,6 +108,137 @@ async def _search(client: httpx.AsyncClient, query: str) -> list[dict]:
         return []
 
 
+class _TextExtractor(HTMLParser):
+    """Visible text of an HTML page, one line per block element."""
+
+    SKIP = {"script", "style", "noscript", "svg", "head", "nav", "footer", "form", "button", "select"}
+    BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "table",
+             "section", "article", "dt", "dd", "caption", "pre", "blockquote"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.skip_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self.skip_depth += 1
+        elif tag in self.BLOCK:
+            self.parts.append("\n")
+        elif tag in ("td", "th"):
+            self.parts.append(" | ")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and self.skip_depth:
+            self.skip_depth -= 1
+        elif tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.skip_depth:
+            self.parts.append(data)
+
+    def lines(self) -> list[str]:
+        text = "".join(self.parts)
+        out = []
+        for line in text.split("\n"):
+            line = re.sub(r"\s+", " ", line).strip(" |")
+            if len(line) >= 3:
+                out.append(line)
+        return out
+
+
+def source_urls(question: MetaculusQuestion) -> list[str]:
+    """Links in the resolution criteria, fine print and background, in that order."""
+    urls: list[str] = []
+    for text in (question.resolution_criteria, question.fine_print, question.background_info):
+        for url in URL_RE.findall(text or ""):
+            url = url.rstrip(".,;:")
+            if not SKIP_URL_RE.search(url) and url not in urls:
+                urls.append(url)
+    return urls[:MAX_SOURCE_PAGES]
+
+
+def _keywords(question: MetaculusQuestion) -> set[str]:
+    words = re.findall(r"[A-Za-z][A-Za-z0-9-]{3,}", question.question_text or "")
+    stop = {"what", "will", "when", "which", "with", "from", "that", "this", "than", "there",
+            "their", "have", "been", "before", "after", "during", "between", "according", "least", "more"}
+    return {w.lower() for w in words if w.lower() not in stop}
+
+
+def _excerpt(lines: list[str], keywords: set[str]) -> str:
+    """The most relevant lines (question words, numbers), kept in page order."""
+    def score(line: str) -> int:
+        low = line.lower()
+        return 2 * sum(1 for k in keywords if k in low) + (1 if re.search(r"\d", line) else 0)
+
+    ranked = sorted(range(len(lines)), key=lambda i: (-score(lines[i]), i))
+    chosen, used = [], 0
+    for i in ranked:
+        line = lines[i][:400]
+        if score(lines[i]) == 0 or used + len(line) > MAX_SOURCE_CHARS:
+            continue
+        chosen.append(i)
+        used += len(line) + 1
+    if not chosen:  # nothing matched: the start of the page
+        return "\n".join(lines)[:MAX_SOURCE_CHARS]
+    return "\n".join(lines[i][:400] for i in sorted(chosen))
+
+
+async def _fetch_source(client: httpx.AsyncClient, url: str, keywords: set[str]) -> str | None:
+    try:
+        async with client.stream("GET", url) as resp:
+            if resp.status_code != 200:
+                return None
+            ctype = resp.headers.get("content-type", "").lower()
+            body = b""
+            async for chunk in resp.aiter_bytes():
+                body += chunk
+                if len(body) > MAX_SOURCE_BYTES:
+                    break
+        text = body.decode(resp.encoding or "utf-8", errors="replace")
+    except Exception as e:
+        logger.info(f"Source page not fetched ({url}): {e}")
+        return None
+    if "html" in ctype or text.lstrip()[:15].lower().startswith(("<!doctype", "<html")):
+        parser = _TextExtractor()
+        try:
+            parser.feed(text)
+        except Exception:
+            return None
+        lines = parser.lines()
+    elif "csv" in ctype or "text/plain" in ctype:
+        rows = text.strip().splitlines()
+        lines = rows[:1] + rows[-40:]  # header and the latest rows
+        return "\n".join(lines)[:MAX_SOURCE_CHARS]
+    elif "json" in ctype:
+        return text[:MAX_SOURCE_CHARS]
+    else:
+        return None
+    excerpt = _excerpt(lines, keywords)
+    return excerpt if len(excerpt) > 40 else None
+
+
+async def gather_sources(question: MetaculusQuestion) -> str:
+    """Excerpts of the pages named in the question, or "" if none could be read."""
+    urls = source_urls(question)
+    if not urls:
+        return ""
+    keywords = _keywords(question)
+    async with httpx.AsyncClient(
+        timeout=20, headers={"User-Agent": USER_AGENT}, follow_redirects=True
+    ) as client:
+        pages = await asyncio.gather(*(_fetch_source(client, u, keywords) for u in urls))
+    blocks = [f"### {u}\n{p}" for u, p in zip(urls, pages) if p]
+    if not blocks:
+        return ""
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return (
+        f"Pages named in the question, downloaded today ({today}). Most relevant lines only "
+        "(raw page text, may be partial or out of date; check dates):\n\n" + "\n\n".join(blocks)
+    )
+
+
 async def gather_news(question: MetaculusQuestion, llm: GeneralLlm) -> str:
     try:
         raw = await llm.invoke(_query_prompt(question))
@@ -108,7 +250,10 @@ async def gather_news(question: MetaculusQuestion, llm: GeneralLlm) -> str:
     async with httpx.AsyncClient(
         timeout=20, headers={"User-Agent": USER_AGENT}, follow_redirects=True
     ) as client:
-        results = await asyncio.gather(*(_search(client, q) for q in queries))
+        results, sources = await asyncio.gather(
+            asyncio.gather(*(_search(client, q) for q in queries)),
+            gather_sources(question),
+        )
 
     seen, headlines = set(), []
     for batch in results:
@@ -122,8 +267,9 @@ async def gather_news(question: MetaculusQuestion, llm: GeneralLlm) -> str:
     headlines = headlines[:MAX_HEADLINES]
 
     header = f"News search queries used: {', '.join(queries)}\n"
+    footer = f"\n\n{sources}" if sources else ""
     if not headlines:
-        return header + "No recent news headlines were found. Rely on background knowledge and base rates."
+        return header + "No recent news headlines were found. Rely on background knowledge and base rates." + footer
 
     lines = [
         header,
@@ -134,4 +280,4 @@ async def gather_news(question: MetaculusQuestion, llm: GeneralLlm) -> str:
         day = h["date"].strftime("%Y-%m-%d") if h["date"] else "date unknown"
         src = f" ({h['source']})" if h["source"] else ""
         lines.append(f"- [{day}] {h['title']}{src}")
-    return "\n".join(lines)
+    return "\n".join(lines) + footer

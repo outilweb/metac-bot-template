@@ -6,6 +6,7 @@ from typing import Literal
 
 import dotenv
 
+import bot_config
 import budget
 import fast_parse
 from news_research import gather_news
@@ -39,6 +40,7 @@ from forecasting_tools import (
     PredictionTypes,
     PredictionAffirmed,
     BinaryPrediction,
+    PredictedOption,
     PredictedOptionList,
     ReasonedPrediction,
     SmartSearcher,
@@ -48,6 +50,47 @@ from forecasting_tools import (
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
+
+
+# Added to every forecasting prompt. Edge cases in the resolution rules caused
+# the worst misses of past bot tournaments, and the research now includes the
+# pages the question resolves on (news_research.gather_sources).
+RESOLUTION_CHECK = (
+    "(x) The exact resolution rule: which source, which date and time zone, which threshold "
+    "(at least, or strictly more), which units, and what happens in edge cases (late or revised "
+    "data, cancelled event). Your forecast is about this exact rule, not the general topic. "
+    "If the research quotes the source the question resolves on, start from its latest value."
+)
+
+# A free model is sometimes confidently wrong; on a log score one 1% forecast
+# that fails costs far more than many 3% forecasts that succeed gain.
+BINARY_MIN_PROBABILITY = 0.03
+# Same idea for multiple choice: every option keeps at least this much
+# (less when there are many options).
+MC_MIN_PROBABILITY = 0.02
+
+
+def with_probability_floor(options: PredictedOptionList) -> PredictedOptionList:
+    probs = [max(0.0, o.probability) for o in options.predicted_options]
+    n = len(probs)
+    if n == 0:
+        return options
+    floor = min(MC_MIN_PROBABILITY, 0.5 / n)
+    total = sum(probs) or 1.0
+    probs = [p / total for p in probs]
+    # Raise small options to the floor, take the mass from the others in proportion.
+    low = [p < floor for p in probs]
+    need = sum(floor - p for p, l in zip(probs, low) if l)
+    rest = sum(p for p, l in zip(probs, low) if not l)
+    if need <= 0 or rest <= need:
+        return options
+    new = [floor if l else p - need * p / rest for p, l in zip(probs, low)]
+    return PredictedOptionList(
+        predicted_options=[
+            PredictedOption(option_name=o.option_name, probability=p)
+            for o, p in zip(options.predicted_options, new)
+        ]
+    )
 
 
 class FallTemplateBot2026(ForecastBot):
@@ -236,6 +279,7 @@ class FallTemplateBot2026(ForecastBot):
             (b) The status quo outcome if nothing changed.
             (c) A brief description of a scenario that results in a No outcome.
             (d) A brief description of a scenario that results in a Yes outcome.
+            {RESOLUTION_CHECK}
 
             You write your rationale remembering that good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time.
             {self._get_conditional_disclaimer_if_necessary(question)}
@@ -269,7 +313,7 @@ class FallTemplateBot2026(ForecastBot):
                 additional_instructions=parsing_instructions,
             )
             decimal_pred = binary_prediction.prediction_in_decimal
-        decimal_pred = max(0.01, min(0.99, decimal_pred))
+        decimal_pred = max(BINARY_MIN_PROBABILITY, min(1 - BINARY_MIN_PROBABILITY, decimal_pred))
 
         logger.info(
             f"Forecasted URL {question.page_url} with prediction: {decimal_pred}."
@@ -308,6 +352,7 @@ class FallTemplateBot2026(ForecastBot):
             (a) The time left until the outcome to the question is known.
             (b) The status quo outcome if nothing changed.
             (c) A description of a scenario that results in an unexpected outcome.
+            {RESOLUTION_CHECK}
 
             {self._get_conditional_disclaimer_if_necessary(question)}
             You write your rationale remembering that (1) good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time, and (2) good forecasters leave some moderate probability on most options to account for unexpected outcomes.
@@ -348,6 +393,7 @@ class FallTemplateBot2026(ForecastBot):
                 additional_instructions=parsing_instructions,
             )
 
+        predicted_option_list = with_probability_floor(predicted_option_list)
         logger.info(
             f"Forecasted URL {question.page_url} with prediction: {predicted_option_list}."
         )
@@ -399,6 +445,7 @@ class FallTemplateBot2026(ForecastBot):
             (d) The expectations of experts and markets.
             (e) A brief description of an unexpected scenario that results in a low outcome.
             (f) A brief description of an unexpected scenario that results in a high outcome.
+            {RESOLUTION_CHECK}
 
             {self._get_conditional_disclaimer_if_necessary(question)}
             You remind yourself that good forecasters are humble and set wide 90/10 confidence intervals to account for unknown unknowns.
@@ -496,6 +543,7 @@ class FallTemplateBot2026(ForecastBot):
             (d) The expectations of experts and markets.
             (e) A brief description of an unexpected scenario that results in a low outcome.
             (f) A brief description of an unexpected scenario that results in a high outcome.
+            {RESOLUTION_CHECK}
 
             {self._get_conditional_disclaimer_if_necessary(question)}
             You remind yourself that good forecasters are humble and set wide 90/10 confidence intervals to account for unknown unknowns.
@@ -716,9 +764,8 @@ class FallTemplateBot2026(ForecastBot):
 FREE_MODEL = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
 PREDICTIONS_PER_QUESTION = 3  # keep budget.CALLS_PER_QUESTION in sync
 
-# MiniBench is OFF until the bot is good enough: the first MiniBench a bot
-# enters decides Metaculus' performance-based credit grant.
-INCLUDE_MINIBENCH = False
+# MiniBench on/off: see bot_config.py (also read by quick_run.py).
+INCLUDE_MINIBENCH = bot_config.INCLUDE_MINIBENCH
 
 # Tournaments are found automatically at each run (tournaments.py): every
 # ongoing tournament with a prize pool where bots can win prizes. This fixed
