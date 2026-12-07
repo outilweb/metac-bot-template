@@ -786,7 +786,10 @@ FALLBACK_BOT_TOURNAMENTS: list[int | str] = [
 
 
 def build_free_llms(no_news: bool = False) -> dict:
-    llm = GeneralLlm(model=FREE_MODEL, temperature=0.3, timeout=180, allowed_tries=2)
+    # The free model sometimes takes more than 3 minutes to answer (32 timeouts
+    # logged in the first week on the Mac, one lost FutureEval question):
+    # 7 minutes per call.
+    llm = GeneralLlm(model=FREE_MODEL, temperature=0.3, timeout=420, allowed_tries=2)
     return {
         "default": llm,
         "summarizer": llm,  # unused while enable_summarize_research=False

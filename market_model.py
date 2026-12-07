@@ -326,7 +326,9 @@ def parse_spec(post: dict, question: dict) -> MarketSpec | None:
         return None
     text = _text_of(post, question)
     low = text.lower()
-    label = question.get("label") or ""
+    # The period is in the subquestion label in Market Pulse groups, and in the
+    # title when FutureEval reuses the question on its own ("... (Dec 7 - Dec 18)").
+    label = question.get("label") or question.get("title") or post.get("title") or ""
     resolve_time = question.get("scheduled_resolve_time")
     links = []
     for raw in re.findall(r"finance\.yahoo\.com/quote/([^/\s\)\]\?]+)", text):
